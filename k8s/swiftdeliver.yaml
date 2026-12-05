@@ -1,0 +1,173 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: swiftdeliver
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: swiftdeliver-secrets
+  namespace: swiftdeliver
+type: Opaque
+stringData:
+  POSTGRES_USER: swiftdeliver
+  POSTGRES_PASSWORD: replace-me
+  POSTGRES_DB: swiftdeliver
+  DATABASE_URL: postgresql+psycopg://swiftdeliver:replace-me@db:5432/swiftdeliver
+  JWT_SECRET: replace-with-at-least-32-characters
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: swiftdeliver-config
+  namespace: swiftdeliver
+data:
+  ENVIRONMENT: production
+  COOKIE_SECURE: "true"
+  TILE_URL: https://tile.openstreetmap.org/{z}/{x}/{y}.png
+  TILE_ATTRIBUTION: "© OpenStreetMap contributors"
+  TIMEZONE: Asia/Beirut
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: db
+  namespace: swiftdeliver
+spec:
+  serviceName: db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: db
+  template:
+    metadata:
+      labels:
+        app: db
+    spec:
+      containers:
+        - name: postgis
+          image: postgis/postgis:16-3.4
+          args: ["postgres", "-c", "timezone=UTC"]
+          envFrom:
+            - secretRef:
+                name: swiftdeliver-secrets
+          ports:
+            - containerPort: 5432
+          volumeMounts:
+            - name: pgdata
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "swiftdeliver", "-d", "swiftdeliver"]
+  volumeClaimTemplates:
+    - metadata:
+        name: pgdata
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 10Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: db
+  namespace: swiftdeliver
+spec:
+  clusterIP: None
+  selector:
+    app: db
+  ports:
+    - port: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: swiftdeliver
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: backend
+  template:
+    metadata:
+      labels:
+        app: backend
+    spec:
+      containers:
+        - name: api
+          image: swiftdeliver-backend:local
+          envFrom:
+            - secretRef:
+                name: swiftdeliver-secrets
+            - configMapRef:
+                name: swiftdeliver-config
+          ports:
+            - containerPort: 8000
+          volumeMounts:
+            - name: uploads
+              mountPath: /data/uploads
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 8000
+      volumes:
+        - name: uploads
+          persistentVolumeClaim:
+            claimName: swiftdeliver-uploads
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: swiftdeliver-uploads
+  namespace: swiftdeliver
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  namespace: swiftdeliver
+spec:
+  selector:
+    app: backend
+  ports:
+    - port: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx
+  namespace: swiftdeliver
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nginx
+  template:
+    metadata:
+      labels:
+        app: nginx
+    spec:
+      containers:
+        - name: nginx
+          image: swiftdeliver-nginx:local
+          ports:
+            - containerPort: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nginx
+  namespace: swiftdeliver
+spec:
+  type: ClusterIP
+  selector:
+    app: nginx
+  ports:
+    - port: 80
